@@ -1,0 +1,342 @@
+<!-- 
+  PROJECT: Flaming Boulder Defender (Big-Button Edition)
+  
+  CORE GAMEPLAY ALGORITHM:
+  1. SEQUENTIAL SPAWNING: One Flaming Boulder exists at a time.
+  2. START SPEED: User selects 1-10. Initial Velocity = (0.2 * selection).
+  3. PROGRESSIVE DIFFICULTY: Compounding 4% increase (speed * 1.04) per hit.
+  4. SCORING: Score = Math.round(((Current Speed / 0.2) * 1000) / 10) * 10.
+  5. UI UPDATES: Taller buttons (320px keypad), compact answer display.
+-->
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Boulder Defender: Big Buttons</title>
+    <style>
+        :root {
+            --bg-color: #0b0d17;
+            --calc-bg: #333;
+            --accent: #4CAF50;
+            --laser: #00ffff;
+            --shield: #3498db;
+            --error: #e74c3c;
+            --fire-red: #ff4500;
+            --fire-orange: #ff8c00;
+            --fire-yellow: #ffda00;
+        }
+
+        html, body {
+            height: 100%; margin: 0; padding: 0; overflow: hidden;
+            position: fixed; width: 100%; background-color: #000;
+        }
+
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            display: flex; justify-content: center; align-items: center;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        #game-container {
+            position: relative; width: 100%; max-width: 400px; height: 100dvh;
+            background: var(--bg-color); display: flex; flex-direction: column;
+            border-left: 1px solid #444; border-right: 1px solid #444; box-sizing: border-box;
+        }
+
+        /* Overlays - Bottom adjusted to match new keypad height */
+        .overlay {
+            position: absolute; top: 0; left: 0; right: 0; 
+            bottom: 320px; 
+            background: rgba(0,0,0,0.92); z-index: 100; display: flex;
+            flex-direction: column; justify-content: center; align-items: center;
+            padding: 20px; text-align: center;
+        }
+
+        .overlay.full { bottom: 0; z-index: 200; }
+        .hidden { display: none !important; }
+
+        #canvas { background: linear-gradient(to bottom, #050510 0%, #1a0a20 100%); width: 100%; flex-grow: 1; z-index: 1; }
+
+        /* KEYPAD AREA - Height increased to 320px for 50% taller buttons */
+        #input-area {
+            position: relative; z-index: 150; background: var(--calc-bg);
+            padding: 8px; display: grid; grid-template-columns: repeat(3, 1fr);
+            gap: 6px; height: 320px; box-sizing: border-box; border-top: 2px solid #444;
+        }
+
+        /* Tighter display box to save space */
+        .display-box {
+            grid-column: span 3; background: #222; color: #ffda00;
+            font-size: 1.8rem; text-align: right; padding: 4px 12px;
+            border-radius: 6px; font-family: 'Courier New', monospace;
+            height: 45px; display: flex; align-items: center; justify-content: flex-end;
+            margin-bottom: 2px;
+        }
+
+        button { 
+            padding: 0; font-size: 1.4rem; border: none; border-radius: 8px; 
+            background: #555; color: white; cursor: pointer; touch-action: manipulation;
+            font-weight: bold;
+        }
+        button:active { background: #777; transform: scale(0.95); }
+        .btn-enter { background: var(--accent); grid-column: span 2; }
+        .btn-clear { background: var(--error); }
+
+        .num-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0; }
+        .max-btn { background: #444; width: 50px; height: 50px; }
+        .max-btn.selected { background: var(--accent); }
+        
+        .slider-container { width: 80%; margin: 15px 0; }
+        input[type=range] { width: 100%; accent-color: var(--accent); }
+
+        #pause-msg { color: var(--fire-yellow); font-weight: bold; font-size: 1.4rem; animation: blink 1s infinite; }
+        @keyframes blink { 50% { opacity: 0; } }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <!-- Setup -->
+        <div id="setup-screen" class="overlay full">
+            <h1 style="color:var(--fire-orange); text-shadow: 2px 2px #000; margin-bottom: 5px;">BOULDER BASH</h1>
+            <p style="font-weight: bold; font-size: 0.9rem; color: #fff; margin: 0;">Select highest 2nd addend</p>
+            <div class="num-grid" id="max-selector"></div>
+            <p style="font-weight: bold; font-size: 0.9rem; color: #fff; margin: 5px 0 0 0;">Start Speed: <span id="speed-val">1</span></p>
+            <div class="slider-container">
+                <input type="range" min="1" max="10" value="1" id="speed-slider" oninput="document.getElementById('speed-val').innerText=this.value">
+            </div>
+            <button onclick="startGame()" style="width: 200px; height: 50px; background: var(--accent); font-weight: bold; margin-top: 5px;">DEFEND CASTLE</button>
+        </div>
+
+        <!-- Result -->
+        <div id="game-over-screen" class="overlay full hidden">
+            <p style="color:var(--accent); font-size:1.6rem; margin:0;">Congratulations</p>
+            <h2 id="final-score-display" style="margin: 10px 0; color: #fff; font-size: 2rem;">Score: 0</h2>
+            <p id="final-survived" style="font-size:1.1rem; margin:0 0 20px 0;"></p>
+            <p style="color:var(--error); font-style:italic; margin-bottom:20px;">Unfortunately, your castle was destroyed</p>
+            <button onclick="location.reload()" style="width: 200px; height: 50px; background: #444; border: 2px solid white;">REBOOT</button>
+        </div>
+
+        <!-- Shield Pause -->
+        <div id="pause-overlay" class="overlay hidden" style="background: rgba(0,0,0,0.6);">
+            <div id="pause-msg">SHIELD COLLISION!<br>CRUSH THE BOULDER</div>
+        </div>
+
+        <canvas id="canvas"></canvas>
+
+        <div id="input-area">
+            <div id="input-display" class="display-box"></div>
+            <button onclick="press(7)">7</button><button onclick="press(8)">8</button><button onclick="press(9)">9</button>
+            <button onclick="press(4)">4</button><button onclick="press(5)">5</button><button onclick="press(6)">6</button>
+            <button onclick="press(1)">1</button><button onclick="press(2)">2</button><button onclick="press(3)">3</button>
+            <button onclick="press('C')" class="btn-clear">C</button><button onclick="press(0)">0</button><button onclick="submit()" class="btn-enter">ENTER</button>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const inputDisplay = document.getElementById('input-display');
+
+    let maxNum = 1;
+    let userInput = "";
+    let gameActive = false;
+    let isPaused = false;
+    let successfulShots = 0;
+    
+    const BASE_UNIT = 0.2;
+    let currentGlobalSpeed = BASE_UNIT; 
+    const speedIncreaseFactor = 1.04; 
+    
+    let boulders = [];
+    let lasers = [];
+    let particles = [];
+    let shields = 2;
+    let collidingBoulder = null;
+
+    const selector = document.getElementById('max-selector');
+    for(let i=1; i<=9; i++) {
+        const b = document.createElement('button');
+        b.innerText = i; b.className = 'max-btn';
+        b.onclick = () => {
+            maxNum = i;
+            document.querySelectorAll('.max-btn').forEach(btn => btn.classList.remove('selected'));
+            b.classList.add('selected');
+        };
+        if(i===1) b.classList.add('selected');
+        selector.appendChild(b);
+    }
+
+    function resize() {
+        canvas.width = canvas.offsetWidth;
+        canvas.height = canvas.offsetHeight;
+    }
+
+    class Boulder {
+        constructor(speed) {
+            this.n1 = Math.floor(Math.random() * 9) + 1;
+            this.n2 = Math.floor(Math.random() * maxNum) + 1;
+            this.ans = this.n1 + this.n2;
+            this.text = `${this.n1} + ${this.n2}`;
+            this.x = Math.random() * (canvas.width - 160) + 80; 
+            this.y = -100;
+            this.speed = speed;
+            this.flicker = 0;
+        }
+        update() {
+            if (isPaused) return;
+            this.y += this.speed;
+            this.flicker += 0.2;
+            const shieldY = canvas.height - 80;
+            if (shields > 0 && this.y + 30 >= shieldY) {
+                isPaused = true;
+                collidingBoulder = this;
+                document.getElementById('pause-overlay').classList.remove('hidden');
+            }
+            if (this.y + 40 > canvas.height) endGame();
+        }
+        draw() {
+            const f = Math.sin(this.flicker) * 5;
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.fillStyle = "var(--fire-red)"; ctx.beginPath(); ctx.arc(0, -10, 45 + f, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = "var(--fire-orange)"; ctx.beginPath(); ctx.arc(0, -5, 35 - f, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = "var(--fire-yellow)"; ctx.beginPath(); ctx.arc(0, 0, 28 + f, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = "#333"; ctx.beginPath();
+            for(let i=0; i<10; i++){
+                let angle = (i/10) * Math.PI * 2;
+                let r = 25 + (i % 2 === 0 ? 5 : 0);
+                ctx.lineTo(Math.cos(angle)*r, Math.sin(angle)*r);
+            }
+            ctx.closePath(); ctx.fill();
+            ctx.fillStyle = "#fff"; ctx.font = "bold 20px Arial"; ctx.textAlign = "center"; ctx.fillText(this.text, 0, 7);
+            ctx.restore();
+        }
+    }
+
+    class Particle {
+        constructor(x, y) {
+            this.x = x; this.y = y;
+            this.vx = (Math.random() - 0.5) * 8;
+            this.vy = (Math.random() - 0.5) * 8;
+            this.life = 1.0;
+            this.color = ["#ff4500", "#ff8c00", "#ffda00"][Math.floor(Math.random()*3)];
+            this.size = Math.random() * 4 + 2;
+        }
+        update() { this.x += this.vx; this.y += this.vy; this.life -= 0.03; }
+        draw() {
+            ctx.globalAlpha = this.life; ctx.fillStyle = this.color; ctx.beginPath();
+            ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1.0;
+        }
+    }
+
+    class Laser {
+        constructor(tx, ty) {
+            this.x = canvas.width / 2; this.y = canvas.height - 50; this.tx = tx; this.ty = ty; this.life = 10;
+        }
+        draw() {
+            ctx.strokeStyle = "rgba(0, 255, 255, " + (this.life/10) + ")";
+            ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(this.x, this.y); ctx.lineTo(this.tx, this.ty); ctx.stroke();
+            this.life--;
+        }
+    }
+
+    function drawHUD() {
+        ctx.lineWidth = 5;
+        for (let i = 0; i < shields; i++) {
+            ctx.strokeStyle = `rgba(52, 152, 219, ${1 - i*0.4})`;
+            const yOffset = canvas.height - 80 + (i * 15);
+            ctx.beginPath(); ctx.moveTo(35, yOffset);
+            ctx.quadraticCurveTo(canvas.width / 2, yOffset - 40, canvas.width - 35, yOffset); ctx.stroke();
+        }
+        ctx.fillStyle = "white"; ctx.font = "bold 18px monospace"; ctx.textAlign = "left";
+        const rawScore = (currentGlobalSpeed / BASE_UNIT) * 1000;
+        const currentScoreRounded = Math.round(rawScore / 10) * 10;
+        ctx.fillText(`SCORE: ${currentScoreRounded}`, 15, canvas.height - 15);
+    }
+
+    function startGame() {
+        resize();
+        const startSpeedMult = parseInt(document.getElementById('speed-slider').value);
+        currentGlobalSpeed = BASE_UNIT * startSpeedMult;
+        document.getElementById('setup-screen').classList.add('hidden');
+        gameActive = true; isPaused = false; successfulShots = 0; shields = 2;
+        boulders = []; lasers = []; particles = [];
+        spawnNextInstance();
+        requestAnimationFrame(gameLoop);
+    }
+
+    function spawnNextInstance() {
+        if (boulders.length === 0 && gameActive) boulders.push(new Boulder(currentGlobalSpeed));
+    }
+
+    function gameLoop() {
+        if (!gameActive) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        drawHUD();
+        boulders.forEach(b => { b.update(); b.draw(); });
+        lasers = lasers.filter(l => l.life > 0);
+        lasers.forEach(l => l.draw());
+        particles = particles.filter(p => p.life > 0);
+        particles.forEach(p => { p.update(); p.draw(); });
+
+        const cx = canvas.width / 2; const cy = canvas.height;
+        ctx.fillStyle = "#7f8c8d"; ctx.fillRect(cx - 30, cy - 60, 60, 60); 
+        ctx.fillRect(cx - 35, cy - 70, 15, 15); ctx.fillRect(cx - 5, cy - 70, 10, 15); ctx.fillRect(cx + 20, cy - 70, 15, 15); 
+        ctx.fillStyle = "#2c3e50"; ctx.fillRect(cx - 10, cy - 30, 20, 30); 
+        ctx.fillStyle = "#34495e"; ctx.fillRect(cx - 5, cy - 85, 10, 20); 
+        requestAnimationFrame(gameLoop);
+    }
+
+    function press(val) {
+        if (val === 'C') userInput = "";
+        else if (userInput.length < 3) userInput += val;
+        inputDisplay.innerText = userInput;
+    }
+
+    function submit() {
+        if (!userInput) return;
+        const val = parseInt(userInput);
+        let solved = false;
+        for (let i = 0; i < boulders.length; i++) {
+            if (boulders[i].ans === val) {
+                lasers.push(new Laser(boulders[i].x, boulders[i].y));
+                for(let k=0; k<15; k++) particles.push(new Particle(boulders[i].x, boulders[i].y));
+                if (isPaused && boulders[i] === collidingBoulder) {
+                    isPaused = false; collidingBoulder = null;
+                    shields--; document.getElementById('pause-overlay').classList.add('hidden');
+                }
+                boulders.splice(i, 1);
+                successfulShots++; solved = true;
+                currentGlobalSpeed *= speedIncreaseFactor;
+                setTimeout(spawnNextInstance, 400); break;
+            }
+        }
+        if (!solved) {
+            inputDisplay.style.color = "var(--error)";
+            setTimeout(() => inputDisplay.style.color = "#ffda00", 300);
+        }
+        userInput = ""; inputDisplay.innerText = "";
+    }
+
+    function endGame() {
+        gameActive = false;
+        const rawScore = (currentGlobalSpeed / BASE_UNIT) * 1000;
+        const finalScoreRounded = Math.round(rawScore / 10) * 10;
+        document.getElementById('game-over-screen').classList.remove('hidden');
+        document.getElementById('final-score-display').innerText = `Final Score: ${finalScoreRounded}`;
+        document.getElementById('final-survived').innerText = `Successful Shots: ${successfulShots}`;
+    }
+
+    window.addEventListener('keydown', (e) => {
+        if (!gameActive) return;
+        if (e.key >= '0' && e.key <= '9') press(e.key);
+        if (e.key === 'Enter') submit();
+        if (e.key === 'Backspace') press('C');
+    });
+    resize();
+</script>
+</body>
+</html>
